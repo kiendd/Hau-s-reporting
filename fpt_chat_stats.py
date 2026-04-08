@@ -185,10 +185,11 @@ def analyze(messages: list,
         "by_type": defaultdict(int),
         "by_month": defaultdict(int),
         "requests_by_month": defaultdict(int),
-        "requesters": defaultdict(lambda: {"name": "", "requests": [], "request_count": 0}),
-        "file_senders": defaultdict(lambda: {"name": "", "file_count": 0, "files": []}),
+        "requesters": defaultdict(lambda: {"name": "", "user_id": "", "requests": [], "request_count": 0}),
+        "file_senders": defaultdict(lambda: {"name": "", "user_id": "", "file_count": 0, "files": []}),
         "links": [],
         "files": [],
+        "user_cache": {},  # user_id → {username, department}
     }
 
     for msg in messages:
@@ -214,6 +215,16 @@ def analyze(messages: list,
         metadata = msg.get("metadata") or {}
         content = msg.get("content") or ""
 
+        # Build username cache from reaction user objects (only source with username field)
+        for reaction in msg.get("reactions", []):
+            ru = reaction.get("user") or {}
+            ru_id = ru.get("id", "")
+            if ru_id and ru_id not in stats["user_cache"]:
+                stats["user_cache"][ru_id] = {
+                    "username": ru.get("username", ""),
+                    "department": ru.get("department", ""),
+                }
+
         if mtype == "TEXT":
             links = metadata.get("links", [])
             has_links = bool(links)
@@ -223,12 +234,14 @@ def analyze(messages: list,
             if is_request:
                 r = stats["requesters"][uid]
                 r["name"] = uname
+                r["user_id"] = uid
                 r["request_count"] += 1
                 if dt:
                     stats["requests_by_month"][month_key] += 1
 
                 # Ghi nhận request message (kể cả không có link)
                 req_entry = {
+                    "user_id": uid,
                     "user": uname,
                     "content": content,
                     "date": msg.get("createdAt", ""),
@@ -254,6 +267,7 @@ def analyze(messages: list,
             fs = metadata.get("files", [])
             s = stats["file_senders"][uid]
             s["name"] = uname
+            s["user_id"] = uid
             s["file_count"] += len(fs)
             for f in fs:
                 entry = {
@@ -292,6 +306,12 @@ def fmt_date_range(date_from: datetime | None, date_to: datetime | None) -> str:
     return f"{from_str} → {to_str}"
 
 
+def fmt_user(name: str, user_id: str, cache: dict) -> str:
+    """Trả về 'DisplayName (username)' nếu có username trong cache, ngược lại 'DisplayName'."""
+    username = cache.get(user_id, {}).get("username", "")
+    return f"{name} ({username})" if username else name
+
+
 def print_text_report(stats: dict) -> None:
     sep = "=" * 65
 
@@ -313,7 +333,8 @@ def print_text_report(stats: dict) -> None:
     if sorted_req:
         for r in sorted_req:
             total_urls = sum(len(req.get("urls", [])) for req in r["requests"])
-            print(f"  {r['name']:<35} {r['request_count']:>4} requests  ({total_urls} links)")
+            display = fmt_user(r["name"], r.get("user_id", ""), stats["user_cache"])
+            print(f"  {display:<45} {r['request_count']:>4} requests  ({total_urls} links)")
     else:
         print("  (không có)")
 
@@ -330,7 +351,8 @@ def print_text_report(stats: dict) -> None:
     sorted_fs = sorted(stats["file_senders"].values(), key=lambda x: x["file_count"], reverse=True)
     if sorted_fs:
         for s in sorted_fs:
-            print(f"  {s['name']:<35} {s['file_count']:>4} files")
+            display = fmt_user(s["name"], s.get("user_id", ""), stats["user_cache"])
+            print(f"  {display:<45} {s['file_count']:>4} files")
     else:
         print("  (không có)")
 
@@ -432,24 +454,27 @@ def write_excel(stats: dict, path: str) -> None:
     ws1.title = "Tổng hợp"
 
     requesters = stats["requesters"]
+    user_cache = stats.get("user_cache", {})
     all_months = sorted(stats["requests_by_month"].keys())
 
-    # Build per-user per-month counts from request entries
+    # Build per-user per-month counts from request entries (keyed by uid)
     user_month: dict = {}
+    uid_to_name: dict = {}
     for uid, r in requesters.items():
         uname = r["name"]
-        if uname not in user_month:
-            user_month[uname] = defaultdict(int)
+        uid_to_name[uid] = uname
+        if uid not in user_month:
+            user_month[uid] = defaultdict(int)
         for req in r["requests"]:
             dt = parse_dt(req.get("date", ""))
             if dt:
-                user_month[uname][dt.strftime("%Y-%m")] += 1
+                user_month[uid][dt.strftime("%Y-%m")] += 1
 
     # Sort users by total desc
     user_totals = {u: sum(user_month[u].values()) for u in user_month}
     sorted_users = sorted(user_totals, key=lambda u: user_totals[u], reverse=True)
 
-    header = ["Người dùng"] + all_months + ["Tổng"]
+    header = ["Người dùng", "Username"] + all_months + ["Tổng"]
     ws1.append(header)
 
     # Style header row
@@ -460,11 +485,13 @@ def write_excel(stats: dict, path: str) -> None:
         cell.fill = header_fill
         cell.alignment = Alignment(horizontal="center")
 
-    for uname in sorted_users:
-        row = [uname]
+    for uid in sorted_users:
+        uname = uid_to_name[uid]
+        username = user_cache.get(uid, {}).get("username", "")
+        row = [uname, username]
         total = 0
         for month in all_months:
-            count = user_month[uname].get(month, 0)
+            count = user_month[uid].get(month, 0)
             row.append(count)
             total += count
         row.append(total)
@@ -480,7 +507,7 @@ def write_excel(stats: dict, path: str) -> None:
     # ── Sheet 2: Chi tiết (one row per request message) ──────────────────────
     ws2 = wb.create_sheet("Chi tiết")
 
-    detail_header = ["STT", "Ngày giờ (UTC+7)", "Người dùng", "Nội dung", "Links"]
+    detail_header = ["STT", "Ngày giờ (UTC+7)", "Người dùng", "Username", "Nội dung", "Links"]
     ws2.append(detail_header)
 
     for cell in ws2[1]:
@@ -496,10 +523,13 @@ def write_excel(stats: dict, path: str) -> None:
     all_requests.sort(key=lambda x: x.get("date", ""))
 
     for i, req in enumerate(all_requests, 1):
+        req_uid = req.get("user_id", "")
+        req_username = user_cache.get(req_uid, {}).get("username", "")
         ws2.append([
             i,
             to_vn_str(req.get("date", "")),
             req.get("user", ""),
+            req_username,
             req.get("content", ""),
             ", ".join(req.get("urls", [])),
         ])
@@ -507,14 +537,56 @@ def write_excel(stats: dict, path: str) -> None:
     ws2.freeze_panes = "A2"
 
     # Auto-width (cap content/links columns)
-    col_widths = [6, 22, 25, 60, 80]
+    col_widths = [6, 22, 25, 18, 60, 80]
     for col_idx, width in enumerate(col_widths, 1):
         ws2.column_dimensions[get_column_letter(col_idx)].width = width
 
-    # Wrap text for Nội dung column
-    for row in ws2.iter_rows(min_row=2, min_col=4, max_col=4):
+    # Wrap text for Nội dung column (now column 5)
+    for row in ws2.iter_rows(min_row=2, min_col=5, max_col=5):
         for cell in row:
             cell.alignment = Alignment(wrap_text=True)
+
+    # ── Sheet 3: Tần suất tài liệu (URL frequency) ───────────────────────────
+    ws3 = wb.create_sheet("Tần suất tài liệu")
+
+    freq_header = ["STT", "URL", "Số lần request", "Người request"]
+    ws3.append(freq_header)
+
+    for cell in ws3[1]:
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill("solid", fgColor="D9E1F2")
+        cell.alignment = Alignment(horizontal="center")
+
+    # Group links by URL
+    url_stats: dict = {}
+    for lnk in stats["links"]:
+        url = lnk.get("url", "")
+        if not url:
+            continue
+        if url not in url_stats:
+            url_stats[url] = {"count": 0, "requesters": set()}
+        url_stats[url]["count"] += 1
+        url_stats[url]["requesters"].add(lnk.get("user", ""))
+
+    # Sort by count descending
+    sorted_urls = sorted(url_stats.items(), key=lambda x: x[1]["count"], reverse=True)
+
+    for i, (url, data) in enumerate(sorted_urls, 1):
+        ws3.append([
+            i,
+            url,
+            data["count"],
+            ", ".join(sorted(data["requesters"])),
+        ])
+
+    ws3.freeze_panes = "A2"
+
+    # Auto-width: URL column capped at 80
+    url_col_max = max((len(url) for url in url_stats), default=20)
+    ws3.column_dimensions["A"].width = 6
+    ws3.column_dimensions["B"].width = min(url_col_max + 4, 80)
+    ws3.column_dimensions["C"].width = 16
+    ws3.column_dimensions["D"].width = 40
 
     wb.save(path)
 
