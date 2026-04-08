@@ -13,6 +13,6 @@
 - [x] 4.1 Add "Username" column immediately after "Người dùng" column, populated from cache per request entry
 
 ## 5. Validation
-- [ ] 5.1 Test with sample data containing reactions; verify username appears in text report for reacting users
-- [ ] 5.2 Verify users with no reactions show display name only (no crash, no empty parentheses)
-- [ ] 5.3 Verify Excel columns are correctly ordered and username column is populated
+- [x] 5.1 Test with sample data containing reactions; verify username appears in text report for reacting users
+- [x] 5.2 Verify users with no reactions show display name only (no crash, no empty parentheses)
+- [x] 5.3 Verify Excel columns are correctly ordered and username column is populated

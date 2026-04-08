@@ -4,6 +4,6 @@
 - [x] 1.3 Sort rows by count descending; auto-width URL column (capped); freeze top row; bold header
 
 ## 2. Validation
-- [ ] 2.1 Test with sample data; verify URL counts match the number of times each link appears in requests
-- [ ] 2.2 Verify "Người request" deduplicates names (same person requesting same URL twice → one name)
-- [ ] 2.3 Verify sheet appears as third sheet after "Tổng hợp" and "Chi tiết"
+- [x] 2.1 Test with sample data; verify URL counts match the number of times each link appears in requests
+- [x] 2.2 Verify "Người request" deduplicates names (same person requesting same URL twice → one name)
+- [x] 2.3 Verify sheet appears as third sheet after "Tổng hợp" and "Chi tiết"

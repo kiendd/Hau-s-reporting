@@ -19,6 +19,6 @@
 - [x] 4.3 Implement `--load` for offline analysis without API calls
 
 ## 5. Validation
-- [ ] 5.1 Test with a real token + group ID; verify pagination fetches >50 messages
+- [x] 5.1 Test with a real token + group ID; verify pagination fetches >50 messages
 - [x] 5.2 Test `--load sample.json` with the provided sample response — text report correct
 - [x] 5.3 Test `--format json` output is valid JSON and contains all summary fields

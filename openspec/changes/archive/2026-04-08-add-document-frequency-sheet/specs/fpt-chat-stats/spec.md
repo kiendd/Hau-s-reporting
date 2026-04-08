@@ -17,6 +17,8 @@ The tool SHALL write a `.xlsx` Excel file when `--excel FILE` is provided. The f
 
 ---
 
+## ADDED Requirements
+
 ### Requirement: Document Frequency Sheet ("Tần suất tài liệu")
 The "Tần suất tài liệu" sheet SHALL display one row per unique URL that appeared in request messages, showing how many times it was requested and by whom.
 
