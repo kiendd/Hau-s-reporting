@@ -1,0 +1,10 @@
+# Mỗi dòng là một keyword nhận diện tin nhắn request
+# Dòng bắt đầu bằng # là comment, bị bỏ qua
+# Match case-insensitive, bất kỳ đâu trong nội dung tin nhắn
+
+nhờ
+down giúp
+download giúp
+nhờ chị
+nhờ anh
+lấy giúp

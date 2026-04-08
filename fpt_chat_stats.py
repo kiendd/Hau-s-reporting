@@ -33,6 +33,20 @@ except ImportError:
 # Config
 # ---------------------------------------------------------------------------
 
+def load_keywords(path: str = "keywords.txt") -> list:
+    """Đọc keywords từ file text (mỗi dòng 1 keyword, # là comment).
+    Trả về [] nếu file không tồn tại."""
+    if not os.path.exists(path):
+        return []
+    keywords = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#"):
+                keywords.append(line)
+    return keywords
+
+
 def load_config(path: str) -> dict:
     """Đọc config JSON. Trả về {} nếu file không tồn tại."""
     if not os.path.exists(path):
@@ -89,11 +103,12 @@ def build_session(token: str) -> requests.Session:
 # ---------------------------------------------------------------------------
 
 def fetch_page(session: requests.Session, base_url: str, group_id: str,
-               limit: int, before_id: str | None) -> dict:
+               limit: int, before_inc=None) -> dict:
     url = f"{base_url}/message-query/group/{group_id}/message"
     params: dict = {"limit": limit}
-    if before_id:
-        params["before"] = before_id
+    if before_inc is not None:
+        params["messageIdInc"] = before_inc
+        params["cursorType"] = "PREVIOUS"
     resp = session.get(url, params=params, timeout=30)
     resp.raise_for_status()
     return resp.json()
@@ -101,32 +116,46 @@ def fetch_page(session: requests.Session, base_url: str, group_id: str,
 
 def fetch_all_messages(token: str, group_id: str,
                        base_url: str = "https://api-chat.fpt.com",
-                       limit: int = 50) -> list:
-    """Lấy toàn bộ tin nhắn bằng cách phân trang ngược (oldest-first)."""
+                       limit: int = 50,
+                       date_from: datetime | None = None) -> list:
+    """Lấy toàn bộ tin nhắn bằng cách phân trang ngược (oldest-first).
+
+    API pagination: ?messageIdInc=<inc>&cursorType=PREVIOUS&limit=<n>
+    Array trả về theo thứ tự tăng dần (index 0 = cũ nhất, index -1 = mới nhất).
+    Cursor dùng messageIdInc của phần tử đầu tiên (cũ nhất) để lấy trang trước đó.
+    Dừng sớm nếu trang hiện tại toàn bộ cũ hơn date_from.
+    """
     session = build_session(token)
     all_messages = []
-    before_id = None
+    before_inc = None
     page = 0
 
     print(f"[*] Fetching messages từ group {group_id} ...", file=sys.stderr)
 
     while True:
         page += 1
-        data = fetch_page(session, base_url, group_id, limit, before_id)
+        data = fetch_page(session, base_url, group_id, limit, before_inc)
         regulars = data.get("regulars", [])
 
         if not regulars:
             break
 
-        # API trả về mới nhất trước → prepend để giữ thứ tự cũ-mới
         all_messages = regulars + all_messages
         fetched = len(regulars)
-        print(f"  Page {page}: +{fetched} messages (total: {len(all_messages)})", file=sys.stderr)
+        oldest_dt = parse_dt(regulars[0].get("createdAt", ""))
+        oldest_str = oldest_dt.strftime("%Y-%m-%d") if oldest_dt else "?"
+        print(f"  Page {page}: +{fetched} messages (total: {len(all_messages)}, oldest: {oldest_str})", file=sys.stderr)
 
         if fetched < limit:
             break
 
-        before_id = regulars[0]["id"]
+        # Dừng sớm: trang này toàn cũ hơn date_from → không cần lấy thêm
+        if date_from and oldest_dt and oldest_dt < date_from:
+            print(f"  [✓] Đã đủ dữ liệu từ {date_from.strftime('%Y-%m-%d')}, dừng fetch.", file=sys.stderr)
+            break
+
+        # Cursor = messageIdInc của tin nhắn CŨ NHẤT trong trang (index 0)
+        before_inc = regulars[0]["messageIdInc"]
 
     print(f"[✓] Tổng: {len(all_messages)} messages", file=sys.stderr)
     return all_messages
@@ -198,16 +227,27 @@ def analyze(messages: list,
                 if dt:
                     stats["requests_by_month"][month_key] += 1
 
-                # Ghi nhận các link cụ thể (nếu có)
+                # Ghi nhận request message (kể cả không có link)
+                req_entry = {
+                    "user": uname,
+                    "content": content,
+                    "date": msg.get("createdAt", ""),
+                    "message_id": msg.get("id", ""),
+                    "messageIdInc": msg.get("messageIdInc"),
+                    "urls": [lnk.get("target", "") for lnk in links],
+                }
+                r["requests"].append(req_entry)
+
+                # Ghi nhận từng link riêng lẻ (cho backward compat)
                 for lnk in links:
                     entry = {
                         "user": uname,
                         "url": lnk.get("target", ""),
+                        "content": content,
                         "date": msg.get("createdAt", ""),
                         "message_id": msg.get("id", ""),
                         "messageIdInc": msg.get("messageIdInc"),
                     }
-                    r["requests"].append(entry)
                     stats["links"].append(entry)
 
         elif mtype == "FILE":
@@ -272,7 +312,8 @@ def print_text_report(stats: dict) -> None:
     sorted_req = sorted(stats["requesters"].values(), key=lambda x: x["request_count"], reverse=True)
     if sorted_req:
         for r in sorted_req:
-            print(f"  {r['name']:<35} {r['request_count']:>4} requests  ({len(r['requests'])} links)")
+            total_urls = sum(len(req.get("urls", [])) for req in r["requests"])
+            print(f"  {r['name']:<35} {r['request_count']:>4} requests  ({total_urls} links)")
     else:
         print("  (không có)")
 
@@ -343,7 +384,7 @@ def print_json_report(stats: dict) -> None:
             {
                 "name": v["name"],
                 "request_count": v["request_count"],
-                "link_count": len(v["requests"]),
+                "link_count": sum(len(req.get("urls", [])) for req in v["requests"]),
                 "requests": v["requests"],
             }
             for v in sorted(stats["requesters"].values(), key=lambda x: x["request_count"], reverse=True)
@@ -360,6 +401,122 @@ def print_json_report(stats: dict) -> None:
         "all_files": stats["files"],
     }
     print(json.dumps(output, ensure_ascii=False, indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Excel export
+# ---------------------------------------------------------------------------
+
+def write_excel(stats: dict, path: str) -> None:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill, Alignment
+        from openpyxl.utils import get_column_letter
+    except ImportError:
+        print("Thiếu thư viện 'openpyxl'. Chạy: pip install openpyxl", file=sys.stderr)
+        sys.exit(1)
+
+    VN_TZ_OFFSET = 7 * 3600  # UTC+7
+
+    def to_vn_str(iso: str) -> str:
+        dt = parse_dt(iso)
+        if not dt:
+            return iso
+        vn = datetime.fromtimestamp(dt.timestamp() + VN_TZ_OFFSET, tz=timezone.utc)
+        return vn.strftime("%Y-%m-%d %H:%M:%S")
+
+    wb = Workbook()
+
+    # ── Sheet 1: Tổng hợp (pivot user × month) ──────────────────────────────
+    ws1 = wb.active
+    ws1.title = "Tổng hợp"
+
+    requesters = stats["requesters"]
+    all_months = sorted(stats["requests_by_month"].keys())
+
+    # Build per-user per-month counts from request entries
+    user_month: dict = {}
+    for uid, r in requesters.items():
+        uname = r["name"]
+        if uname not in user_month:
+            user_month[uname] = defaultdict(int)
+        for req in r["requests"]:
+            dt = parse_dt(req.get("date", ""))
+            if dt:
+                user_month[uname][dt.strftime("%Y-%m")] += 1
+
+    # Sort users by total desc
+    user_totals = {u: sum(user_month[u].values()) for u in user_month}
+    sorted_users = sorted(user_totals, key=lambda u: user_totals[u], reverse=True)
+
+    header = ["Người dùng"] + all_months + ["Tổng"]
+    ws1.append(header)
+
+    # Style header row
+    header_font = Font(bold=True)
+    header_fill = PatternFill("solid", fgColor="D9E1F2")
+    for cell in ws1[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center")
+
+    for uname in sorted_users:
+        row = [uname]
+        total = 0
+        for month in all_months:
+            count = user_month[uname].get(month, 0)
+            row.append(count)
+            total += count
+        row.append(total)
+        ws1.append(row)
+
+    ws1.freeze_panes = "A2"
+
+    # Auto-width
+    for col_idx, col_cells in enumerate(ws1.columns, 1):
+        max_len = max((len(str(c.value or "")) for c in col_cells), default=8)
+        ws1.column_dimensions[get_column_letter(col_idx)].width = min(max_len + 4, 30)
+
+    # ── Sheet 2: Chi tiết (one row per request message) ──────────────────────
+    ws2 = wb.create_sheet("Chi tiết")
+
+    detail_header = ["STT", "Ngày giờ (UTC+7)", "Người dùng", "Nội dung", "Links"]
+    ws2.append(detail_header)
+
+    for cell in ws2[1]:
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill("solid", fgColor="D9E1F2")
+        cell.alignment = Alignment(horizontal="center")
+
+    # Collect all request messages, sort by date asc
+    all_requests = []
+    for r in requesters.values():
+        for req in r["requests"]:
+            all_requests.append(req)
+    all_requests.sort(key=lambda x: x.get("date", ""))
+
+    for i, req in enumerate(all_requests, 1):
+        ws2.append([
+            i,
+            to_vn_str(req.get("date", "")),
+            req.get("user", ""),
+            req.get("content", ""),
+            ", ".join(req.get("urls", [])),
+        ])
+
+    ws2.freeze_panes = "A2"
+
+    # Auto-width (cap content/links columns)
+    col_widths = [6, 22, 25, 60, 80]
+    for col_idx, width in enumerate(col_widths, 1):
+        ws2.column_dimensions[get_column_letter(col_idx)].width = width
+
+    # Wrap text for Nội dung column
+    for row in ws2.iter_rows(min_row=2, min_col=4, max_col=4):
+        for cell in row:
+            cell.alignment = Alignment(wrap_text=True)
+
+    wb.save(path)
 
 
 # ---------------------------------------------------------------------------
@@ -416,6 +573,8 @@ Ví dụ:
                         help="Lưu toàn bộ raw messages ra file JSON")
     parser.add_argument("--load", metavar="FILE",
                         help="Dùng file JSON đã lưu thay vì gọi API (offline)")
+    parser.add_argument("--excel", metavar="FILE",
+                        help="Xuất báo cáo Excel (.xlsx) với sheet Tổng hợp và Chi tiết")
 
     args = parser.parse_args()
 
@@ -423,7 +582,14 @@ Ví dụ:
     token    = args.token    or cfg.get("token")
     group    = args.group    or cfg.get("group")
     api_url  = args.api_url  or cfg.get("api_url", "https://api-chat.fpt.com")
-    keywords = cfg.get("request_keywords", [])
+
+    # Keywords: keywords.txt > config.json["request_keywords"] > []
+    kw_from_file = load_keywords("keywords.txt")
+    if kw_from_file:
+        keywords = kw_from_file
+        print(f"[*] Loaded {len(keywords)} keywords từ keywords.txt", file=sys.stderr)
+    else:
+        keywords = cfg.get("request_keywords", [])
 
     # ── Validate bắt buộc (chỉ khi cần gọi API)
     if not args.load:
@@ -451,6 +617,7 @@ Ví dụ:
             group_id=group_id,
             base_url=api_url,
             limit=args.limit,
+            date_from=date_from,
         )
 
     # ── Lưu raw nếu cần (trước khi filter)
@@ -466,6 +633,10 @@ Ví dụ:
         print_json_report(stats)
     else:
         print_text_report(stats)
+
+    if args.excel:
+        write_excel(stats, args.excel)
+        print(f"[✓] Đã xuất Excel → {args.excel}", file=sys.stderr)
 
 
 if __name__ == "__main__":

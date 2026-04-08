@@ -10,5 +10,7 @@ __pycache__/
 *.json
 !config.example.json
 
+# keywords.txt được commit (không nhạy cảm)
+
 # macOS
 .DS_Store
