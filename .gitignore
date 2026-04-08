@@ -1,0 +1,14 @@
+# Config với token thật — không commit
+config.json
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Raw message dumps
+*.json
+!config.example.json
+
+# macOS
+.DS_Store
